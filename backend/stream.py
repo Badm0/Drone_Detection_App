@@ -128,6 +128,22 @@ def _standard_nms(detections: list[Detection], iou_threshold: float = 0.5) -> li
     return [detections[i] for i in indices]
 
 
+def _guard_predict_fn(predict_fn):
+    """Keep the refiner from crashing when a crop yields no boxes at all.
+
+    Ultralytics represents an empty result with ``boxes=None``; the refiner's
+    tuple unpacking expects an iterable, so normalise that case to ``[]``.
+    """
+    def guarded(img):
+        try:
+            preds = predict_fn(img)
+        except (TypeError, AttributeError) as exc:
+            log.debug("ROI refiner skipped a crop: %s", exc)
+            return []
+        return preds or []
+    return guarded
+
+
 def draw_detections(img: np.ndarray, detections: list[Detection], scale: float) -> None:
     for det in detections:
         x1, y1, x2, y2 = (int(round(v * scale)) for v in det.box)
@@ -193,7 +209,7 @@ class FrameProcessor:
                 if model is None:
                     model = getattr(self.detector, "_model", None)
                 if model is not None:
-                    predict_fn = make_predict_fn(model)
+                    predict_fn = _guard_predict_fn(make_predict_fn(model))
                     dets = [
                         (d.box[0], d.box[1], d.box[2], d.box[3],
                          d.confidence, getattr(d, "class_id", -1))
