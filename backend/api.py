@@ -94,6 +94,10 @@ async def health(request: Request) -> dict:
         "refine": getattr(s, "refine", False),
         "refine_thr": getattr(s, "refine_thr", 0.99),
         "refine_every": getattr(s, "refine_every", 5),
+        "tiling": getattr(s, "tiling", False),
+        "tile_size": getattr(s, "tile_size", 640),
+        "tile_overlap": getattr(s, "tile_overlap", 0.2),
+        "tiling_every": getattr(s, "tiling_every", 5),
         "sources": request.app.state.sources.count(),
         "panic_webhook_configured": bool(s.panic_webhook_url),
         "uptime_s": round(time.time() - request.app.state.started, 1),
@@ -275,6 +279,9 @@ class SettingsUpdate(BaseModel):
     denoise: bool = False
     refine: bool | None = None
     refine_thr: float | None = Field(default=None, ge=0.10, le=0.99)
+    tiling: bool | None = None
+    tile_size: int | None = Field(default=None, ge=320, le=1280)
+    tile_overlap: float | None = Field(default=None, ge=0.05, le=0.5)
 
 @app.post("/update_settings")
 async def update_settings(request: Request, body: SettingsUpdate) -> dict:
@@ -306,6 +313,12 @@ async def update_settings(request: Request, body: SettingsUpdate) -> dict:
     object.__setattr__(s, 'refine', refine)
     if body.refine_thr is not None:
         object.__setattr__(s, 'refine_thr', float(body.refine_thr))
+    if body.tiling is not None:
+        object.__setattr__(s, 'tiling', bool(body.tiling))
+    if body.tile_size is not None:
+        object.__setattr__(s, 'tile_size', int(body.tile_size))
+    if body.tile_overlap is not None:
+        object.__setattr__(s, 'tile_overlap', float(body.tile_overlap))
 
     log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}, refine={refine}")
     return {"message": "Settings updated successfully", "conf": det.conf, "iou": det.iou}

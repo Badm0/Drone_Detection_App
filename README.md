@@ -8,6 +8,7 @@ smart-vision/
 │   ├── config.py         env-driven settings (SV_*)
 │   ├── preprocessing.py  letterbox 640x640, BGR/RGB handling, box mapping
 │   ├── refine.py         ROI zoom refiner for weak detections
+│   ├── tiling.py         optional tiled inference for large images
 │   ├── detector.py       YOLO wrapper (conf=0.30), thread-safe; opt-in mock detector for development
 │   ├── telemetry.py      incident store: daily counter, last incident, alert feed, cooldown
 │   ├── stream.py         frame processor, real-time MJPEG frame generator, incident frame saving
@@ -75,6 +76,10 @@ inference leaves the `half` option to TensorRT. `.engine` models require CUDA.
   `SV_REFINE_THR` (default `0.99`) are re-checked on an upscaled, lightly enhanced crop, and the reported
   confidence is always `max(before, after)`, so refinement cannot lower a score. Lower `SV_REFINE_THR`
   to refine more aggressively, or throttle video refinement with `SV_REFINE_EVERY` (default 5 frames).
+- Tiling is off by default. With `SV_TILING=1` the frame is split into overlapping tiles (`SV_TILE_SIZE`,
+  default 640, and `SV_TILE_OVERLAP`, default 0.2), the same model is run on each tile, and the boxes are
+  mapped back and merged; boxes cut by an interior tile border are discarded as partial objects. On video
+  tiling runs every `SV_TILING_EVERY` frames (default 5) and the previous detections are reused in between.
 - By default every class the model predicts counts as a threat. Set `SV_THREAT_CLASSES=pistol,knife`
   to restrict this.
 - A threat is only logged after `SV_CONFIRM_FRAMES` (default 3) detections, with a per-label cooldown, so

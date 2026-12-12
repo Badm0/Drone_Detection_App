@@ -34,6 +34,11 @@ class Settings:
     denoise: bool
     refine: bool
     refine_thr: float
+    # Optional tiling (large-image split inference)
+    tiling: bool
+    tile_size: int
+    tile_overlap: float
+    tiling_every: int
     # Streaming
     output_max_side: int
     jpeg_quality: int
@@ -75,6 +80,10 @@ def get_settings() -> Settings:
         denoise=_bool("SV_DENOISE", False),
         refine=_bool("SV_REFINE", False),
         refine_thr=float(os.getenv("SV_REFINE_THR", "0.99")),
+        tiling=_bool("SV_TILING", False),
+        tile_size=max(1, int(os.getenv("SV_TILE_SIZE", "640"))),
+        tile_overlap=float(os.getenv("SV_TILE_OVERLAP", "0.2")),
+        tiling_every=max(1, int(os.getenv("SV_TILING_EVERY", "5"))),
         output_max_side=int(os.getenv("SV_OUTPUT_MAX_SIDE", "1280")),
         jpeg_quality=int(os.getenv("SV_JPEG_QUALITY", "80")),
         max_stream_fps=float(os.getenv("SV_MAX_STREAM_FPS", "30")),
