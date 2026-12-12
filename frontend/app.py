@@ -372,6 +372,7 @@ for key, default in {
     "frame_scale": 100,
     "relay": True,
     "refine": False,
+    "tiling": False,
     "conf_thresh": 25,
 }.items():
     ss.setdefault(key, default)
@@ -449,14 +450,16 @@ with st.sidebar:
     st.markdown("<div style='color: #2EE59D; font-weight: 700; font-size: 0.85rem; margin-bottom: 0.5rem; letter-spacing:1px;'>🧠 SMALL DRONE PREPROCESS</div>", unsafe_allow_html=True)
     
     new_refine = st.toggle("🔍 Small Drone Refine (ROI Zoom)", value=ss.refine)
+    new_tiling = st.toggle("✂️ Image Tiling (Split into Tiles)", value=ss.tiling)
     new_conf = st.slider("🎯 AI Confidence (%)", min_value=10, max_value=90, value=ss.conf_thresh, step=5)
 
     # إذا غير المستخدم أي زر، نحدث السيرفر ونعيد معالجة الصور المرفوعة فوراً
-    if (new_refine != ss.refine) or (new_conf != ss.conf_thresh):
+    if (new_refine != ss.refine) or (new_tiling != ss.tiling) or (new_conf != ss.conf_thresh):
         ss.refine = new_refine
+        ss.tiling = new_tiling
         ss.conf_thresh = new_conf
         try:
-            requests.post(f"{API_URL}/update_settings", json={"conf": new_conf / 100.0, "iou": 0.45, "refine": new_refine}, timeout=2)
+            requests.post(f"{API_URL}/update_settings", json={"conf": new_conf / 100.0, "iou": 0.45, "refine": new_refine, "tiling": new_tiling}, timeout=2)
         except Exception:
             pass
         ss.saved_sources.clear()
@@ -470,7 +473,7 @@ with st.sidebar:
         # Sync the current settings before the first upload so the backend uses
         # the toggle state even when it did not change in this Streamlit session.
         try:
-            requests.post(f"{API_URL}/update_settings", json={"conf": ss.conf_thresh / 100.0, "iou": 0.45, "refine": ss.refine}, timeout=2)
+            requests.post(f"{API_URL}/update_settings", json={"conf": ss.conf_thresh / 100.0, "iou": 0.45, "refine": ss.refine, "tiling": ss.tiling}, timeout=2)
         except Exception:
             pass
         for f in uploaded_files:

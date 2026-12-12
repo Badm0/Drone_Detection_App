@@ -19,6 +19,7 @@ from .config import Settings
 from .detector import Detection
 from .preprocessing import Preprocessor, boxes_to_source
 from .refine import make_predict_fn, refine_low_conf
+from .tiling import tiled_predict
 from .telemetry import TelemetryStore
 
 log = logging.getLogger("smartvision.stream")
@@ -179,6 +180,36 @@ class FrameProcessor:
         threshold = float(getattr(self.s, "refine_thr", 0.60))
         return any(d.confidence < threshold for d in dets)
 
+    def _tiling_due(self) -> bool:
+        """Tiling runs for every image; for video only on its cadence."""
+        if not getattr(self.s, "tiling", False):
+            return False
+        if self.source.kind != "video":
+            return True
+        every = max(1, int(getattr(self.s, "tiling_every", getattr(self.s, "refine_every", 5))))
+        return self._tick % every == 0
+
+    def _threat_flag(self, label: str, confidence: float) -> bool:
+        """Mirror YoloDetector.predict's threat rule: label match plus the 0.25 floor."""
+        checker = getattr(self.detector, "_is_threat", None)
+        threat = bool(checker(label)) if callable(checker) else True
+        return threat and float(confidence) >= 0.25
+
+    def _detections_from_tuples(self, raw, names) -> list[Detection]:
+        """Convert ``(x1, y1, x2, y2, conf, cls)`` tuples into detections."""
+        out = []
+        for box in raw:
+            cls = int(box[5])
+            label = str(names.get(cls, f"class_{cls}"))
+            out.append(Detection(
+                label=label,
+                confidence=float(box[4]),
+                box=(float(box[0]), float(box[1]), float(box[2]), float(box[3])),
+                is_threat=self._threat_flag(label, float(box[4])),
+                class_id=cls,
+            ))
+        return out
+
     def _display_frame(self, frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
         longest = max(h, w)
@@ -189,20 +220,45 @@ class FrameProcessor:
 
     def process(self, frame: np.ndarray, *, force_detect: bool = False) -> FrameResult:
         ran = force_detect or (self._tick % self.s.detect_every == 0)
+        if (getattr(self.s, "tiling", False) and not force_detect and self.source.kind == "video"
+                and not self._tiling_due()):
+            # Tiling is expensive: between ticks the previous detections are reused.
+            ran = False
         self._tick += 1
         infer_ms = 0.0
         if ran:
             t0 = time.perf_counter()
             all_dets = []
 
-            # Stage 1: one plain full-image inference.  The threshold is capped
-            # at 0.25 so weak drones reach the refiner; the user's slider is
-            # applied again after the optional refinement pass.
-            model_in, meta = self.pre(frame)
-            raw = self.detector.predict(model_in, conf=min(float(self.s.conf), 0.25))
-            if raw:
-                boxes = boxes_to_source(np.array([d.box for d in raw]), meta)
-                all_dets.extend([replace(d, box=tuple(float(v) for v in b)) for d, b in zip(raw, boxes)])
+            # Stage 1: one plain full-image inference, or the optional tiled
+            # pass.  The threshold is capped at 0.25 so weak drones reach the
+            # refiner; the user's slider is applied again afterwards.
+            model = None
+            if getattr(self.s, "tiling", False):
+                model = getattr(self.detector, "model", None) or getattr(self.detector, "_model", None)
+            if model is not None:
+                # Stage 1a: split the raw frame into overlapping tiles and run the
+                # same already-loaded model on each one; boxes are mapped back and
+                # merged in backend/tiling.py.
+                predict_fn = _guard_predict_fn(
+                    make_predict_fn(model, conf=min(float(self.s.conf), 0.25),
+                                    imgsz=int(getattr(self.s, "imgsz", 640)))
+                )
+                names = getattr(model, "names", None)
+                if not isinstance(names, dict):
+                    names = {}
+                raw = tiled_predict(
+                    frame, predict_fn,
+                    tile=int(getattr(self.s, "tile_size", 640)),
+                    overlap=float(getattr(self.s, "tile_overlap", 0.2)),
+                )
+                all_dets.extend(self._detections_from_tuples(raw, names))
+            else:
+                model_in, meta = self.pre(frame)
+                raw = self.detector.predict(model_in, conf=min(float(self.s.conf), 0.25))
+                if raw:
+                    boxes = boxes_to_source(np.array([d.box for d in raw]), meta)
+                    all_dets.extend([replace(d, box=tuple(float(v) for v in b)) for d, b in zip(raw, boxes)])
 
             # Stage 2: ROI zoom refinement for weak detections.  The same
             # already-loaded model instance is reused; nothing is loaded twice.
