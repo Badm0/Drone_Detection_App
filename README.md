@@ -71,9 +71,10 @@ inference leaves the `half` option to TensorRT. `.engine` models require CUDA.
 
 ## Accuracy notes
 
-- Detections below 60% confidence are re-checked on an upscaled, lightly enhanced crop; the reported
-  confidence is always `max(before, after)`, so refinement cannot lower a score. Disable it with
-  `SV_REFINE=0`, or throttle video refinement with `SV_REFINE_EVERY` (default 5 frames).
+- ROI refinement is off by default; set `SV_REFINE=1` to enable it. When enabled, detections below
+  `SV_REFINE_THR` (default `0.99`) are re-checked on an upscaled, lightly enhanced crop, and the reported
+  confidence is always `max(before, after)`, so refinement cannot lower a score. Lower `SV_REFINE_THR`
+  to refine more aggressively, or throttle video refinement with `SV_REFINE_EVERY` (default 5 frames).
 - By default every class the model predicts counts as a threat. Set `SV_THREAT_CLASSES=pistol,knife`
   to restrict this.
 - A threat is only logged after `SV_CONFIRM_FRAMES` (default 3) detections, with a per-label cooldown, so

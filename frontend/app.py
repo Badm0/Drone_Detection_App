@@ -371,7 +371,7 @@ for key, default in {
     "saved_sources": {},
     "frame_scale": 100,
     "relay": True,
-    "refine": True,
+    "refine": False,
     "conf_thresh": 25,
 }.items():
     ss.setdefault(key, default)
@@ -467,6 +467,12 @@ with st.sidebar:
             del ss.saved_sources[name]
             
     if uploaded_files:
+        # Sync the current settings before the first upload so the backend uses
+        # the toggle state even when it did not change in this Streamlit session.
+        try:
+            requests.post(f"{API_URL}/update_settings", json={"conf": ss.conf_thresh / 100.0, "iou": 0.45, "refine": ss.refine}, timeout=2)
+        except Exception:
+            pass
         for f in uploaded_files:
             if f.name not in ss.saved_sources:
                 try:

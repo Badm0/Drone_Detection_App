@@ -167,15 +167,17 @@ class FrameProcessor:
         self._streak = 0
 
     def _should_refine(self, dets: list[Detection], *, force: bool) -> bool:
-        if not getattr(self.s, "refine", True):
+        if not getattr(self.s, "refine", False):
             return False
         if force or self.source.kind != "video":
             return True
         every = max(1, int(getattr(self.s, "refine_every", 5)))
         if self._tick % every != 0:
             return False
-        # On video, only spend the extra inference when a weak detection exists.
-        return any(d.confidence < 0.60 for d in dets)
+        # On video, only spend the extra inference when a detection is below
+        # the configured refinement threshold.
+        threshold = float(getattr(self.s, "refine_thr", 0.60))
+        return any(d.confidence < threshold for d in dets)
 
     def _display_frame(self, frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
@@ -215,7 +217,10 @@ class FrameProcessor:
                          d.confidence, getattr(d, "class_id", -1))
                         for d in all_dets
                     ]
-                    refined = refine_low_conf(frame, dets, predict_fn, thr=0.60)
+                    refined = refine_low_conf(
+                        frame, dets, predict_fn,
+                        thr=float(getattr(self.s, "refine_thr", 0.60)),
+                    )
                     all_dets = [
                         Detection(
                             label=d.label,
