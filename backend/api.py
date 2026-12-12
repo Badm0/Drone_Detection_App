@@ -90,6 +90,8 @@ async def health(request: Request) -> dict:
         "conf": getattr(s, 'conf', 0.30),
         "imgsz": s.imgsz,
         "preprocess": {"clahe": s.clahe, "clahe_clip": s.clahe_clip, "denoise": s.denoise},
+        "refine": s.refine,
+        "refine_every": s.refine_every,
         "sources": request.app.state.sources.count(),
         "panic_webhook_configured": bool(s.panic_webhook_url),
         "uptime_s": round(time.time() - request.app.state.started, 1),
@@ -265,10 +267,11 @@ async def panic(request: Request, body: PanicIn) -> dict:
 # الإعدادات الديناميكية (Dynamic Settings Endpoint)
 # ------------------------------------------------------------------
 class SettingsUpdate(BaseModel):
-    conf: float
-    iou: float
+    conf: float | None = None
+    iou: float | None = None
     clahe: bool = True
     denoise: bool = False
+    refine: bool | None = None
 
 @app.post("/update_settings")
 async def update_settings(request: Request, body: SettingsUpdate) -> dict:
@@ -276,14 +279,20 @@ async def update_settings(request: Request, body: SettingsUpdate) -> dict:
     det = request.app.state.detector
     
     # تحديث الموديل أولاً وبشكل مباشر
-    det.conf = float(body.conf)
-    det.iou = float(body.iou)
+    if body.conf is not None:
+        det.conf = float(body.conf)
+        object.__setattr__(s, 'conf', float(body.conf))
+    if body.iou is not None:
+        det.iou = float(body.iou)
+        object.__setattr__(s, 'iou', float(body.iou))
     
     # تحديث الإعدادات العامة حتى لو كانت مقفولة
-    object.__setattr__(s, 'conf', float(body.conf))
-    object.__setattr__(s, 'iou', float(body.iou))
     object.__setattr__(s, 'clahe', bool(body.clahe))
     object.__setattr__(s, 'denoise', bool(body.denoise))
+    # Old clients only send ``clahe``; map it to the new ROI refine switch.
+    # An explicit ``refine`` value always wins.
+    refine = bool(body.refine) if body.refine is not None else bool(body.clahe)
+    object.__setattr__(s, 'refine', refine)
         
-    log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}")
+    log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}, refine={refine}")
     return {"message": "Settings updated successfully", "conf": det.conf, "iou": det.iou}
