@@ -184,12 +184,12 @@ def system_html(health: dict | None, api_url: str) -> str:
             f"<div>No response from <code>{escape(api_url)}</code>. Start it with "
             "<code>uvicorn backend.api:app --port 8000</code>.</div>",
         )
-    pre = health["preprocess"]
     rows = [
         ("Status", health["status"]), ("Model", health["model_path"]), ("Device", health["device"]),
         ("Confidence threshold", f"{health['conf']:.2f}"), ("Model input", f"{health['imgsz']}x{health['imgsz']}"),
-        ("CLAHE contrast", f"on (clip {pre['clahe_clip']})" if pre["clahe"] else "off"),
-        ("Denoise", "on" if pre["denoise"] else "off"), ("Active sources", health["sources"]),
+        ("ROI refine", "on" if health.get("refine", True) else "off"),
+        ("Refine cadence", f"1/{max(1, int(health.get('refine_every', 5)))} video frames"),
+        ("Active sources", health["sources"]),
         ("Uptime", f"{health['uptime_s'] / 60:.1f} min"), ("API version", health["version"]),
     ]
     body = "".join(f"<div><dt>{escape(k)}</dt><dd class='data'>{escape(str(v))}</dd></div>" for k, v in rows)

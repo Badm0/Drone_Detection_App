@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import cv2
-import numpy as np
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -22,37 +21,6 @@ NAV = ["Live Monitor", "Incident Log", "System Status"]
 ACCEPTED = ["mp4", "avi", "mov", "mkv", "webm", "m4v", "jpg", "jpeg", "png", "bmp", "webp"]
 
 st.set_page_config(page_title="Drone Detection", layout="wide", initial_sidebar_state="expanded")
-
-# ------------------------------------------------------------------ دالة معالجة الصور للدرون الصغير وإزالة التشويش
-def apply_small_drone_preprocess(image_bytes: bytes, remove_noise: bool = True) -> bytes:
-    nparr = np.frombuffer(image_bytes, np.uint8)
-    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    if img is None:
-        return image_bytes
-
-    # 1. إزالة التشويش النقطي (Salt-and-Pepper Noise) مع الحفاظ على حواف الدرون
-    if remove_noise:
-        img = cv2.medianBlur(img, 3)
-
-    # 2. تكبير الصورة الذكي (Lanczos4 Upscaling) إذا كانت صغيرة
-    h, w = img.shape[:2]
-    if max(h, w) < 1280:
-        scale = 1280 / max(h, w)
-        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_LANCZOS4)
-
-    # 3. تحسين التباين المحلي (CLAHE) لفصل الدرون عن السماء والغيوم
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_ch = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
-    l_ch = clahe.apply(l_ch)
-    img = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
-
-    # 4. إبراز الحواف والمراوح (Unsharp Masking)
-    gaussian = cv2.GaussianBlur(img, (0, 0), 1.5)
-    img = cv2.addWeighted(img, 1.4, gaussian, -0.4, 0)
-
-    _, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-    return buf.tobytes()
 
 # ------------------------------------------------------------------ Custom Animated Design
 def inject_navy_animated_design():
@@ -403,8 +371,7 @@ for key, default in {
     "saved_sources": {},
     "frame_scale": 100,
     "relay": True,
-    "enhance_drones": True,
-    "denoise_salt": True,
+    "refine": True,
     "conf_thresh": 25,
 }.items():
     ss.setdefault(key, default)
@@ -481,17 +448,15 @@ with st.sidebar:
     st.markdown("<hr style='margin: 1rem 0; border-color: rgba(56, 189, 248, 0.2);'>", unsafe_allow_html=True)
     st.markdown("<div style='color: #2EE59D; font-weight: 700; font-size: 0.85rem; margin-bottom: 0.5rem; letter-spacing:1px;'>🧠 SMALL DRONE PREPROCESS</div>", unsafe_allow_html=True)
     
-    new_enhance = st.toggle("✨ Enhance Small Drones (CLAHE + Sharpen)", value=ss.enhance_drones)
-    new_denoise = st.toggle("🧹 Remove Noise (Median Filter)", value=ss.denoise_salt, disabled=not new_enhance)
+    new_refine = st.toggle("🔍 Small Drone Refine (ROI Zoom)", value=ss.refine)
     new_conf = st.slider("🎯 AI Confidence (%)", min_value=10, max_value=90, value=ss.conf_thresh, step=5)
 
     # إذا غير المستخدم أي زر، نحدث السيرفر ونعيد معالجة الصور المرفوعة فوراً
-    if (new_enhance != ss.enhance_drones) or (new_denoise != ss.denoise_salt) or (new_conf != ss.conf_thresh):
-        ss.enhance_drones = new_enhance
-        ss.denoise_salt = new_denoise
+    if (new_refine != ss.refine) or (new_conf != ss.conf_thresh):
+        ss.refine = new_refine
         ss.conf_thresh = new_conf
         try:
-            requests.post(f"{API_URL}/update_settings", json={"conf": new_conf / 100.0, "iou": 0.45, "clahe": new_enhance, "denoise": new_denoise}, timeout=2)
+            requests.post(f"{API_URL}/update_settings", json={"conf": new_conf / 100.0, "iou": 0.45, "refine": new_refine}, timeout=2)
         except Exception:
             pass
         ss.saved_sources.clear()
@@ -511,7 +476,6 @@ with st.sidebar:
                         ext = Path(f.name).suffix.lower()
                         is_img = ext in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
                         
-                        # تطبيق الـ Preprocessing إذا كان الزر مفعلاً
                         upload_bytes = raw_bytes
                         
                         src = client.upload(f.name, upload_bytes, mime_type)
