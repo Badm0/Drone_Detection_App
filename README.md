@@ -6,7 +6,8 @@ Real-time weapon and armed-robbery detection with a FastAPI backend and a Stream
 smart-vision/
 ├── backend/
 │   ├── config.py         env-driven settings (SV_*)
-│   ├── preprocessing.py  letterbox 640x640, BGR/RGB handling, CLAHE, optional denoise, box mapping
+│   ├── preprocessing.py  letterbox 640x640, BGR/RGB handling, box mapping
+│   ├── refine.py         ROI zoom refiner for weak detections
 │   ├── detector.py       YOLO wrapper (conf=0.30), thread-safe; opt-in mock detector for development
 │   ├── telemetry.py      incident store: daily counter, last incident, alert feed, cooldown
 │   ├── stream.py         frame processor, real-time MJPEG frame generator, incident frame saving
@@ -70,8 +71,9 @@ inference leaves the `half` option to TensorRT. `.engine` models require CUDA.
 
 ## Accuracy notes
 
-- Preprocessing should match your training conditions. CLAHE is on by default at a light setting. If your
-  model was trained on raw frames, compare with `SV_CLAHE=0` on your validation clips.
+- Detections below 60% confidence are re-checked on an upscaled, lightly enhanced crop; the reported
+  confidence is always `max(before, after)`, so refinement cannot lower a score. Disable it with
+  `SV_REFINE=0`, or throttle video refinement with `SV_REFINE_EVERY` (default 5 frames).
 - By default every class the model predicts counts as a threat. Set `SV_THREAT_CLASSES=pistol,knife`
   to restrict this.
 - A threat is only logged after `SV_CONFIRM_FRAMES` (default 3) detections, with a per-label cooldown, so

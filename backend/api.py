@@ -89,7 +89,10 @@ async def health(request: Request) -> dict:
         "device": det.device,
         "conf": getattr(s, 'conf', 0.30),
         "imgsz": s.imgsz,
-        "preprocess": {"clahe": s.clahe, "clahe_clip": s.clahe_clip, "denoise": s.denoise},
+        "preprocess": {"clahe": s.clahe, "clahe_clip": s.clahe_clip, "denoise": s.denoise,
+                       "refine": getattr(s, "refine", True)},
+        "refine": getattr(s, "refine", True),
+        "refine_every": getattr(s, "refine_every", 5),
         "sources": request.app.state.sources.count(),
         "panic_webhook_configured": bool(s.panic_webhook_url),
         "uptime_s": round(time.time() - request.app.state.started, 1),
@@ -265,10 +268,11 @@ async def panic(request: Request, body: PanicIn) -> dict:
 # الإعدادات الديناميكية (Dynamic Settings Endpoint)
 # ------------------------------------------------------------------
 class SettingsUpdate(BaseModel):
-    conf: float
-    iou: float
+    conf: float | None = None
+    iou: float | None = None
     clahe: bool = True
     denoise: bool = False
+    refine: bool | None = None
 
 @app.post("/update_settings")
 async def update_settings(request: Request, body: SettingsUpdate) -> dict:
@@ -276,14 +280,28 @@ async def update_settings(request: Request, body: SettingsUpdate) -> dict:
     det = request.app.state.detector
     
     # تحديث الموديل أولاً وبشكل مباشر
-    det.conf = float(body.conf)
-    det.iou = float(body.iou)
+    if body.conf is not None:
+        det.conf = float(body.conf)
+        object.__setattr__(s, 'conf', float(body.conf))
+    if body.iou is not None:
+        det.iou = float(body.iou)
+        object.__setattr__(s, 'iou', float(body.iou))
     
     # تحديث الإعدادات العامة حتى لو كانت مقفولة
-    object.__setattr__(s, 'conf', float(body.conf))
-    object.__setattr__(s, 'iou', float(body.iou))
-    object.__setattr__(s, 'clahe', bool(body.clahe))
-    object.__setattr__(s, 'denoise', bool(body.denoise))
+    provided = getattr(body, "model_fields_set", None) or getattr(body, "__fields_set__", set())
+    if "clahe" in provided:
+        object.__setattr__(s, 'clahe', bool(body.clahe))
+    if "denoise" in provided:
+        object.__setattr__(s, 'denoise', bool(body.denoise))
+    # Old clients only send ``clahe``; map it to the new ROI refine switch.
+    # An explicit ``refine`` value always wins; unrelated updates leave it alone.
+    if body.refine is not None:
+        refine = bool(body.refine)
+    elif "clahe" in provided:
+        refine = bool(body.clahe)
+    else:
+        refine = getattr(s, 'refine', True)
+    object.__setattr__(s, 'refine', refine)
         
-    log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}")
+    log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}, refine={refine}")
     return {"message": "Settings updated successfully", "conf": det.conf, "iou": det.iou}

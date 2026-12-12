@@ -33,6 +33,13 @@ def bgr_to_rgb(frame: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
 class Preprocessor:
+    """Letterbox-only preprocessing.
+
+    Full-frame CLAHE/denoise was removed in favour of the ROI zoom refiner in
+    ``backend/refine.py``.  The legacy keyword arguments are still accepted so
+    existing callers keep working, but they no longer alter the image.
+    """
+
     def __init__(
         self,
         size: int = 640,
@@ -44,13 +51,9 @@ class Preprocessor:
         pad_value: int = 114,
     ) -> None:
         self.size = size
-        self.denoise = denoise
         self.pad_value = pad_value
-        self._clahe = (
-            cv2.createCLAHE(clipLimit=clahe_clip, tileGridSize=(clahe_tile, clahe_tile))
-            if clahe
-            else None
-        )
+        # Kept for attribute compatibility; full-frame denoise is gone.
+        self.denoise = denoise
 
     def letterbox(self, bgr: np.ndarray) -> tuple[np.ndarray, LetterboxMeta]:
         h, w = bgr.shape[:2]
@@ -63,22 +66,11 @@ class Preprocessor:
         canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
         return canvas, LetterboxMeta(scale, pad_x, pad_y, w, h)
 
-    def _equalize(self, bgr: np.ndarray) -> np.ndarray:
-        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
-        l_chan, a_chan, b_chan = cv2.split(lab)
-        l_chan = self._clahe.apply(l_chan)
-        return cv2.cvtColor(cv2.merge((l_chan, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
-
     def __call__(self, frame: np.ndarray, *, is_rgb: bool = False) -> tuple[np.ndarray, LetterboxMeta]:
         bgr = ensure_bgr_uint8(frame)
         if is_rgb:
             bgr = cv2.cvtColor(bgr, cv2.COLOR_RGB2BGR)
-        boxed, meta = self.letterbox(bgr)
-        if self.denoise:
-            boxed = cv2.bilateralFilter(boxed, d=5, sigmaColor=35, sigmaSpace=35)
-        if self._clahe is not None:
-            boxed = self._equalize(boxed)
-        return boxed, meta
+        return self.letterbox(bgr)
 
 def boxes_to_source(xyxy: np.ndarray, meta: LetterboxMeta) -> np.ndarray:
     out = np.asarray(xyxy, dtype=np.float32).reshape(-1, 4).copy()
