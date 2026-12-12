@@ -33,6 +33,7 @@ class Settings:
     clahe_clip: float
     denoise: bool
     refine: bool
+    refine_thr: float
     # Streaming
     output_max_side: int
     jpeg_quality: int
@@ -72,7 +73,8 @@ def get_settings() -> Settings:
         clahe=_bool("SV_CLAHE", False),
         clahe_clip=float(os.getenv("SV_CLAHE_CLIP", "2.2")),
         denoise=_bool("SV_DENOISE", False),
-        refine=_bool("SV_REFINE", True),
+        refine=_bool("SV_REFINE", False),
+        refine_thr=float(os.getenv("SV_REFINE_THR", "0.99")),
         output_max_side=int(os.getenv("SV_OUTPUT_MAX_SIDE", "1280")),
         jpeg_quality=int(os.getenv("SV_JPEG_QUALITY", "80")),
         max_stream_fps=float(os.getenv("SV_MAX_STREAM_FPS", "30")),

@@ -90,8 +90,9 @@ async def health(request: Request) -> dict:
         "conf": getattr(s, 'conf', 0.30),
         "imgsz": s.imgsz,
         "preprocess": {"clahe": s.clahe, "clahe_clip": s.clahe_clip, "denoise": s.denoise,
-                       "refine": getattr(s, "refine", True)},
-        "refine": getattr(s, "refine", True),
+                       "refine": getattr(s, "refine", False)},
+        "refine": getattr(s, "refine", False),
+        "refine_thr": getattr(s, "refine_thr", 0.99),
         "refine_every": getattr(s, "refine_every", 5),
         "sources": request.app.state.sources.count(),
         "panic_webhook_configured": bool(s.panic_webhook_url),
@@ -273,6 +274,7 @@ class SettingsUpdate(BaseModel):
     clahe: bool = True
     denoise: bool = False
     refine: bool | None = None
+    refine_thr: float | None = Field(default=None, ge=0.10, le=0.99)
 
 @app.post("/update_settings")
 async def update_settings(request: Request, body: SettingsUpdate) -> dict:
@@ -300,8 +302,10 @@ async def update_settings(request: Request, body: SettingsUpdate) -> dict:
     elif "clahe" in provided:
         refine = bool(body.clahe)
     else:
-        refine = getattr(s, 'refine', True)
+        refine = getattr(s, 'refine', False)
     object.__setattr__(s, 'refine', refine)
-        
+    if body.refine_thr is not None:
+        object.__setattr__(s, 'refine_thr', float(body.refine_thr))
+
     log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}, refine={refine}")
     return {"message": "Settings updated successfully", "conf": det.conf, "iou": det.iou}

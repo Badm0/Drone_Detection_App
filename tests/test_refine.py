@@ -34,6 +34,36 @@ def test_confident_detections_are_untouched():
     assert out == [det]
 
 
+def test_detection_above_old_threshold_is_refined_with_high_thr():
+    img = _image()
+    det = (100, 100, 140, 140, 0.85, 0)
+    x0, y0, side, scale = _crop_geometry(img, det[:4])
+    crop_box = _crop_coordinates(det[:4], x0, y0, scale)
+    calls = []
+
+    def fake(crop):
+        assert crop.shape == (640, 640, 3)
+        calls.append(crop)
+        return [(*crop_box, 0.95, 0)]
+
+    out = refine_low_conf(img, [det], fake, thr=0.99, ctxs=(4,),
+                          min_gain=0.03, min_iou=0.25)
+    assert len(calls) == 2
+    assert out[0][4] == pytest.approx(0.95)
+    assert out[0][:4] == pytest.approx(det[:4])
+
+
+def test_detection_above_high_threshold_is_untouched():
+    img = _image()
+    det = (100, 100, 140, 140, 0.995, 0)
+
+    def fake(_crop):
+        raise AssertionError("a detection at/above thr must not be re-inferred")
+
+    out = refine_low_conf(img, [det], fake, thr=0.99, ctxs=(4,))
+    assert out == [det]
+
+
 def test_weak_detection_is_replaced_when_zoom_improves_confidence():
     img = _image()
     det = (100, 100, 140, 140, 0.30, 0)
