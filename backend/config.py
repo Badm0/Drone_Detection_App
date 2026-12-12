@@ -28,15 +28,17 @@ class Settings:
     device: str
     threat_classes: frozenset[str]
     mock_detector: bool
-    # Preprocessing
+    # Preprocessing / refinement
     clahe: bool
     clahe_clip: float
     denoise: bool
+    refine: bool
     # Streaming
     output_max_side: int
     jpeg_quality: int
     max_stream_fps: float
     detect_every: int
+    refine_every: int
     realtime_sync: bool
     loop_video: bool
     # Incidents
@@ -70,10 +72,12 @@ def get_settings() -> Settings:
         clahe=_bool("SV_CLAHE", False),
         clahe_clip=float(os.getenv("SV_CLAHE_CLIP", "2.2")),
         denoise=_bool("SV_DENOISE", False),
+        refine=_bool("SV_REFINE", True),
         output_max_side=int(os.getenv("SV_OUTPUT_MAX_SIDE", "1280")),
         jpeg_quality=int(os.getenv("SV_JPEG_QUALITY", "80")),
         max_stream_fps=float(os.getenv("SV_MAX_STREAM_FPS", "30")),
         detect_every=max(1, int(os.getenv("SV_DETECT_EVERY", "1"))),
+        refine_every=max(1, int(os.getenv("SV_REFINE_EVERY", "5"))),
         realtime_sync=_bool("SV_REALTIME_SYNC", True),
         loop_video=_bool("SV_LOOP_VIDEO", True),
         confirm_frames=max(1, int(os.getenv("SV_CONFIRM_FRAMES", "3"))),

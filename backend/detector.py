@@ -21,6 +21,7 @@ class Detection:
     confidence: float
     box: tuple[float, float, float, float]  # x1, y1, x2, y2
     is_threat: bool = True
+    class_id: int = -1
 
     def to_dict(self) -> dict:
         return {
@@ -84,14 +85,20 @@ class YoloDetector:
         classes = self._s.threat_classes
         return not classes or label.lower() in classes
 
-    def predict(self, image_bgr: np.ndarray) -> list[Detection]:
+    @property
+    def model(self):
+        """The loaded Ultralytics model; the ROI refiner reuses this instance."""
+        return self._model
+
+    def predict(self, image_bgr: np.ndarray, *, conf: float | None = None) -> list[Detection]:
         if self._model is None:
             raise RuntimeError("Detector is not loaded")
+        threshold = float(self.conf if conf is None else conf)
         
         with self._lock:
             # التحليل بالدقة الكاملة (بدون Downscale)
             result = self._model.predict(
-                image_bgr, conf=self.conf, iou=self.iou, imgsz=self._s.imgsz, device=self.device,
+                image_bgr, conf=threshold, iou=self.iou, imgsz=self._s.imgsz, device=self.device,
                 half=self._half, max_det=50, verbose=False,
             )[0]
             
@@ -107,7 +114,7 @@ class YoloDetector:
         
         for box, score, k in zip(xyxy, scores, cls):
             # 1. فلترة العرض: لا تعرض أي شيء أقل من قيمة السلايدر
-            if float(score) < float(self.conf):
+            if float(score) < threshold:
                 continue
                 
             label = str(names.get(int(k), k))
@@ -116,14 +123,15 @@ class YoloDetector:
             is_real_threat = self._is_threat(label) and float(score) >= 0.25
             
             detections.append(
-                Detection(label, float(score), tuple(float(v) for v in box), is_real_threat)
+                Detection(label, float(score), tuple(float(v) for v in box),
+                           is_real_threat, int(k))
             )
             
         return detections
 
-    async def predict_async(self, image_bgr: np.ndarray) -> list[Detection]:
+    async def predict_async(self, image_bgr: np.ndarray, *, conf: float | None = None) -> list[Detection]:
         """التحليل غير المتزامن للسماح بمعالجة أكثر من كاميرا في نفس الوقت بدون تجميد السيرفر"""
-        return await asyncio.to_thread(self.predict, image_bgr)
+        return await asyncio.to_thread(self.predict, image_bgr, conf=conf)
 
 
 class MockDetector:
@@ -131,6 +139,7 @@ class MockDetector:
     device = "mock"
     error: str | None = None
     ready = True
+    model = None
 
     def __init__(self, settings: Settings) -> None:
         self._n = 0
@@ -140,15 +149,15 @@ class MockDetector:
     def load(self) -> None:
         return None
 
-    def predict(self, image_bgr: np.ndarray) -> list[Detection]:
+    def predict(self, image_bgr: np.ndarray, *, conf: float | None = None) -> list[Detection]:
         self._n += 1
         if (self._n % 90) >= 45:
             return []
         h, w = image_bgr.shape[:2]
         return [Detection("mock-weapon", 0.87, (w * 0.34, h * 0.30, w * 0.66, h * 0.70), True)]
 
-    async def predict_async(self, image_bgr: np.ndarray) -> list[Detection]:
-        return await asyncio.to_thread(self.predict, image_bgr)
+    async def predict_async(self, image_bgr: np.ndarray, *, conf: float | None = None) -> list[Detection]:
+        return await asyncio.to_thread(self.predict, image_bgr, conf=conf)
 
 
 def create_detector(settings: Settings) -> YoloDetector | MockDetector:
