@@ -18,6 +18,7 @@ import numpy as np
 from .config import Settings
 from .detector import Detection
 from .preprocessing import Preprocessor, boxes_to_source
+from .refine import make_predict_fn, refine_low_conf
 from .telemetry import TelemetryStore
 
 log = logging.getLogger("smartvision.stream")
@@ -107,6 +108,26 @@ class FrameResult:
     infer_ms: float
 
 
+def _standard_nms(detections: list[Detection], iou_threshold: float = 0.5) -> list[Detection]:
+    """One class-agnostic NMS pass; the returned order is by descending confidence."""
+    if len(detections) <= 1:
+        return detections
+    boxes = [
+        [d.box[0], d.box[1], d.box[2] - d.box[0], d.box[3] - d.box[1]]
+        for d in detections
+    ]
+    scores = [d.confidence for d in detections]
+    keep = cv2.dnn.NMSBoxes(boxes, scores, score_threshold=0.0, nms_threshold=iou_threshold)
+    if keep is None or len(keep) == 0:
+        return []
+    indices = sorted(
+        (int(i) for i in np.asarray(keep).flatten()),
+        key=lambda i: detections[i].confidence,
+        reverse=True,
+    )
+    return [detections[i] for i in indices]
+
+
 def draw_detections(img: np.ndarray, detections: list[Detection], scale: float) -> None:
     for det in detections:
         x1, y1, x2, y2 = (int(round(v * scale)) for v in det.box)
@@ -124,13 +145,21 @@ class FrameProcessor:
 
     def __init__(self, detector, settings: Settings, telemetry: TelemetryStore, source: SourceInfo) -> None:
         self.detector, self.s, self.telemetry, self.source = detector, settings, telemetry, source
-        self.pre = Preprocessor(
-            settings.imgsz, clahe=settings.clahe, clahe_clip=settings.clahe_clip,
-            denoise=settings.denoise,
-        )
+        self.pre = Preprocessor(settings.imgsz)
         self._last: list[Detection] = []
         self._tick = 0
         self._streak = 0
+
+    def _should_refine(self, dets: list[Detection], *, force: bool) -> bool:
+        if not getattr(self.s, "refine", True):
+            return False
+        if force or self.source.kind != "video":
+            return True
+        every = max(1, int(getattr(self.s, "refine_every", 5)))
+        if self._tick % every != 0:
+            return False
+        # On video, only spend the extra inference when a weak detection exists.
+        return any(d.confidence < 0.60 for d in dets)
 
     def _display_frame(self, frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
@@ -147,66 +176,45 @@ class FrameProcessor:
         if ran:
             t0 = time.perf_counter()
             all_dets = []
-            
-            # المرحلة 1: فحص الصورة الأصلية الخام (لضمان عدم خسارة أي دقة أصلية للموديل)
+
+            # Stage 1: one plain full-image inference.  The threshold is capped
+            # at 0.25 so weak drones reach the refiner; the user's slider is
+            # applied again after the optional refinement pass.
             model_in, meta = self.pre(frame)
-            raw = self.detector.predict(model_in)
+            raw = self.detector.predict(model_in, conf=min(float(self.s.conf), 0.25))
             if raw:
                 boxes = boxes_to_source(np.array([d.box for d in raw]), meta)
                 all_dets.extend([replace(d, box=tuple(float(v) for v in b)) for d, b in zip(raw, boxes)])
-            
-            # المرحلة 2: إذا كان زر تحسين الدرون الصغير مفعلاً، نفحص النسخة المحسنة والمقطعة (SAHI) وندمج أعلى نتيجة
-            if force_detect and getattr(self.s, "clahe", True):
-                # أ. نسخة محسنة بـ CLAHE خفيف + إبراز حواف
-                lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
-                l_c, a_c, b_c = cv2.split(lab)
-                l_c = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8)).apply(l_c)
-                enh = cv2.cvtColor(cv2.merge((l_c, a_c, b_c)), cv2.COLOR_LAB2BGR)
-                enh = cv2.addWeighted(enh, 1.3, cv2.GaussianBlur(enh, (0, 0), 1.2), -0.3, 0)
-                
-                e_in, e_meta = self.pre(enh)
-                e_raw = self.detector.predict(e_in)
-                if e_raw:
-                    e_boxes = boxes_to_source(np.array([d.box for d in e_raw]), e_meta)
-                    all_dets.extend([replace(d, box=tuple(float(v) for v in b)) for d, b in zip(e_raw, e_boxes)])
 
-                # ب. تقنية SAHI (تقطيع وتكبير الأرباع + المركز للدرون الصغير جداً)
-                fh, fw = frame.shape[:2]
-                sh, sw = int(fh * 0.65), int(fw * 0.65)
-                offsets = [
-                    (0, 0), (fw - sw, 0), (0, fh - sh), (fw - sw, fh - sh),
-                    ((fw - sw) // 2, (fh - sh) // 2)  # مربع الوسط
-                ]
-                for ox, oy in offsets:
-                    crop = enh[oy:oy + sh, ox:ox + sw]
-                    if crop.size == 0:
-                        continue
-                    c_in, c_meta = self.pre(crop)
-                    c_raw = self.detector.predict(c_in)
-                    if c_raw:
-                        c_boxes = boxes_to_source(np.array([d.box for d in c_raw]), c_meta)
-                        c_boxes[:, [0, 2]] += ox
-                        c_boxes[:, [1, 3]] += oy
-                        all_dets.extend([replace(d, box=tuple(float(v) for v in b)) for d, b in zip(c_raw, c_boxes)])
+            # Stage 2: ROI zoom refinement for weak detections.  The same
+            # already-loaded model instance is reused; nothing is loaded twice.
+            if all_dets and self._should_refine(all_dets, force=force_detect):
+                model = getattr(self.detector, "model", None)
+                if model is None:
+                    model = getattr(self.detector, "_model", None)
+                if model is not None:
+                    predict_fn = make_predict_fn(model)
+                    dets = [
+                        (d.box[0], d.box[1], d.box[2], d.box[3],
+                         d.confidence, getattr(d, "class_id", -1))
+                        for d in all_dets
+                    ]
+                    refined = refine_low_conf(frame, dets, predict_fn, thr=0.60)
+                    all_dets = [
+                        Detection(
+                            label=d.label,
+                            confidence=float(r[4]),
+                            box=(float(r[0]), float(r[1]), float(r[2]), float(r[3])),
+                            is_threat=d.is_threat,
+                            class_id=getattr(d, "class_id", -1),
+                        )
+                        for d, r in zip(all_dets, refined)
+                    ]
 
-                # ج. إذا كانت الصورة تحتوي على تشويش نقطي، نجرب تمرير نسخة منعمّة كفرصة إضافية فقط
-                if getattr(self.s, "denoise", False):
-                    den = cv2.medianBlur(frame, 3)
-                    d_in, d_meta = self.pre(den)
-                    d_raw = self.detector.predict(d_in)
-                    if d_raw:
-                        d_boxes = boxes_to_source(np.array([d.box for d in d_raw]), d_meta)
-                        all_dets.extend([replace(d, box=tuple(float(v) for v in b)) for d, b in zip(d_raw, d_boxes)])
-
-                # دمج كل الاكتشافات وأخذ المربع صاحب أعلى نسبة ثقة (NMS)
-                if len(all_dets) > 1:
-                    # ترتيب تنازلي حسب الدقة لضمان اختيار الأعلى دائماً
-                    all_dets.sort(key=lambda d: d.confidence, reverse=True)
-                    xywh = [[d.box[0], d.box[1], d.box[2] - d.box[0], d.box[3] - d.box[1]] for d in all_dets]
-                    scores = [d.confidence for d in all_dets]
-                    keep = cv2.dnn.NMSBoxes(xywh, scores, score_threshold=0.10, nms_threshold=0.40)
-                    if len(keep) > 0:
-                        all_dets = [all_dets[int(i)] for i in np.array(keep).flatten()]
+            # Stage 3: one standard class-agnostic NMS (IoU 0.5).
+            all_dets = _standard_nms(all_dets, 0.5)
+            # Stage 4: apply the user's confidence slider.
+            all_dets = [d for d in all_dets if d.confidence >= float(self.s.conf)]
 
             self._last = all_dets
             infer_ms = (time.perf_counter() - t0) * 1000
