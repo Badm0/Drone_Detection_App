@@ -137,7 +137,7 @@ def _guard_predict_fn(predict_fn):
     def guarded(img):
         try:
             preds = predict_fn(img)
-        except (TypeError, AttributeError) as exc:
+        except (TypeError, AttributeError, IndexError) as exc:
             log.debug("ROI refiner skipped a crop: %s", exc)
             return []
         return preds or []
