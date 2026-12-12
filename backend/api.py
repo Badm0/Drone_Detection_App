@@ -287,11 +287,19 @@ async def update_settings(request: Request, body: SettingsUpdate) -> dict:
         object.__setattr__(s, 'iou', float(body.iou))
     
     # تحديث الإعدادات العامة حتى لو كانت مقفولة
-    object.__setattr__(s, 'clahe', bool(body.clahe))
-    object.__setattr__(s, 'denoise', bool(body.denoise))
+    provided = getattr(body, "model_fields_set", None) or getattr(body, "__fields_set__", set())
+    if "clahe" in provided:
+        object.__setattr__(s, 'clahe', bool(body.clahe))
+    if "denoise" in provided:
+        object.__setattr__(s, 'denoise', bool(body.denoise))
     # Old clients only send ``clahe``; map it to the new ROI refine switch.
-    # An explicit ``refine`` value always wins.
-    refine = bool(body.refine) if body.refine is not None else bool(body.clahe)
+    # An explicit ``refine`` value always wins; unrelated updates leave it alone.
+    if body.refine is not None:
+        refine = bool(body.refine)
+    elif "clahe" in provided:
+        refine = bool(body.clahe)
+    else:
+        refine = getattr(s, 'refine', True)
     object.__setattr__(s, 'refine', refine)
         
     log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}, refine={refine}")
