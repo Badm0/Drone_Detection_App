@@ -19,6 +19,34 @@ def _names(name: str, default: str = "") -> frozenset[str]:
     return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
+IMGSZ_MIN = 320
+IMGSZ_MAX = 2048
+IMGSZ_STRIDE = 32
+
+
+def normalize_imgsz(value) -> int:
+    """Coerce a user-supplied inference size to a valid YOLO ``imgsz``.
+
+    Accepts int/float/str, raises ``ValueError`` when it is not numeric,
+    clamps to ``[IMGSZ_MIN, IMGSZ_MAX]`` and snaps to the nearest multiple
+    of ``IMGSZ_STRIDE`` (the YOLO stride requirement).
+    """
+    if value is None:
+        raise ValueError("imgsz must be a number, got None")
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            raise ValueError(f"imgsz must be a number, got {value!r}") from None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"imgsz must be a number, got {value!r}")
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError(f"imgsz must be a finite number, got {value!r}")
+    snapped = int(round(value / IMGSZ_STRIDE)) * IMGSZ_STRIDE
+    return max(IMGSZ_MIN, min(IMGSZ_MAX, snapped))
+
+
 @dataclass
 class Settings:
     # Model

@@ -374,6 +374,8 @@ for key, default in {
     "refine": False,
     "tiling": False,
     "conf_thresh": 25,
+    "imgsz": 640,
+    "imgsz_custom": False,
 }.items():
     ss.setdefault(key, default)
 
@@ -453,13 +455,41 @@ with st.sidebar:
     new_tiling = st.toggle("✂️ Image Tiling (Split into Tiles)", value=ss.tiling)
     new_conf = st.slider("🎯 AI Confidence (%)", min_value=10, max_value=90, value=ss.conf_thresh, step=5)
 
+    IMGSZ_OPTIONS = [320, 416, 480, 512, 640, 768, 800, 960, 1024, 1280, 1536, 1920]
+    new_imgsz = st.selectbox(
+        "📐 Inference Image Size (imgsz)",
+        options=IMGSZ_OPTIONS,
+        index=IMGSZ_OPTIONS.index(ss.imgsz) if ss.imgsz in IMGSZ_OPTIONS else IMGSZ_OPTIONS.index(640),
+    )
+    new_imgsz_custom = st.checkbox("Custom size", value=ss.imgsz_custom)
+    if new_imgsz_custom:
+        new_imgsz = st.number_input(
+            "Custom imgsz",
+            min_value=320,
+            max_value=2048,
+            step=32,
+            value=ss.imgsz if 320 <= ss.imgsz <= 2048 else 640,
+        )
+    st.caption("Best accuracy is near the model's training size. Larger = slower and needs more GPU memory. Must be a multiple of 32.")
+
     # إذا غير المستخدم أي زر، نحدث السيرفر ونعيد معالجة الصور المرفوعة فوراً
-    if (new_refine != ss.refine) or (new_tiling != ss.tiling) or (new_conf != ss.conf_thresh):
+    if ((new_refine != ss.refine) or (new_tiling != ss.tiling) or (new_conf != ss.conf_thresh)
+            or (new_imgsz != ss.imgsz) or (new_imgsz_custom != ss.imgsz_custom)):
+        prev_imgsz = ss.imgsz
         ss.refine = new_refine
         ss.tiling = new_tiling
         ss.conf_thresh = new_conf
+        ss.imgsz = int(new_imgsz)
+        ss.imgsz_custom = new_imgsz_custom
         try:
-            requests.post(f"{API_URL}/update_settings", json={"conf": new_conf / 100.0, "iou": 0.45, "refine": new_refine, "tiling": new_tiling}, timeout=2)
+            resp = requests.post(f"{API_URL}/update_settings", json={"conf": new_conf / 100.0, "iou": 0.45, "refine": new_refine, "tiling": new_tiling, "imgsz": int(new_imgsz)}, timeout=2)
+            if resp.status_code >= 400:
+                ss.imgsz = prev_imgsz
+                try:
+                    detail = resp.json().get("detail") or resp.text
+                except Exception:
+                    detail = resp.text
+                st.error(f"Could not apply image size: {detail}")
         except Exception:
             pass
         ss.saved_sources.clear()
@@ -473,7 +503,13 @@ with st.sidebar:
         # Sync the current settings before the first upload so the backend uses
         # the toggle state even when it did not change in this Streamlit session.
         try:
-            requests.post(f"{API_URL}/update_settings", json={"conf": ss.conf_thresh / 100.0, "iou": 0.45, "refine": ss.refine, "tiling": ss.tiling}, timeout=2)
+            resp = requests.post(f"{API_URL}/update_settings", json={"conf": ss.conf_thresh / 100.0, "iou": 0.45, "refine": ss.refine, "tiling": ss.tiling, "imgsz": ss.imgsz}, timeout=2)
+            if resp.status_code >= 400:
+                try:
+                    detail = resp.json().get("detail") or resp.text
+                except Exception:
+                    detail = resp.text
+                st.error(f"Could not apply image size: {detail}")
         except Exception:
             pass
         for f in uploaded_files:

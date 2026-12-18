@@ -141,7 +141,7 @@ class _StubDetector:
         self.detections = detections
         self.model = None
 
-    def predict(self, image, *, conf=None):
+    def predict(self, image, *, conf=None, imgsz=None):
         return list(self.detections)
 
 
@@ -187,7 +187,7 @@ def test_pipeline_routes_through_tiled_predict_when_enabled(monkeypatch):
     class _Detector:
         model = _Model()
 
-        def predict(self, image, *, conf=None):
+        def predict(self, image, *, conf=None, imgsz=None):
             raise AssertionError("plain inference must not run when tiling is on")
 
     processor = stream.FrameProcessor(
@@ -217,7 +217,7 @@ def test_video_reuses_detections_between_tiling_ticks(monkeypatch):
     class _Detector:
         model = _Model()
 
-        def predict(self, image, *, conf=None):
+        def predict(self, image, *, conf=None, imgsz=None):
             raise AssertionError("plain inference must not run when tiling is on")
 
     processor = stream.FrameProcessor(

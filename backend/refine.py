@@ -33,9 +33,15 @@ def _square_crop(img, box, ctx, min_side=96):
 
 
 def make_predict_fn(yolo_model, conf=0.10, imgsz=640):
-    """Wrap an ultralytics model: img -> [(x1,y1,x2,y2,conf,cls)]"""
+    """Wrap an ultralytics model: img -> [(x1,y1,x2,y2,conf,cls)]
+
+    ``imgsz`` may be an int (the historical behaviour) or a zero-argument
+    callable returning the current size, so callers can hand the live
+    setting to the same already-loaded model instance.
+    """
     def fn(img):
-        r = yolo_model.predict(img, conf=conf, imgsz=imgsz, verbose=False)[0]
+        size = int(imgsz() if callable(imgsz) else imgsz)
+        r = yolo_model.predict(img, conf=conf, imgsz=size, verbose=False)[0]
         return [(*b.xyxy[0].tolist(), float(b.conf[0]), int(b.cls[0]))
                 for b in r.boxes]
     return fn

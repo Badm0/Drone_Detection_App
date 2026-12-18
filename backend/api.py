@@ -18,8 +18,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .config import get_settings
-from .detector import create_detector
+from .config import get_settings, normalize_imgsz
+from .detector import ImgszOOM, create_detector
 from .stream import SourceInfo, SourceRegistry, analyze_image, stream_frames
 from .telemetry import TelemetryStore
 
@@ -138,6 +138,9 @@ async def upload_source(request: Request, file: UploadFile = File(...)) -> dict:
     except HTTPException:
         dest.unlink(missing_ok=True)
         raise
+    except ImgszOOM as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(500, str(exc)) from exc
     except Exception as exc:
         dest.unlink(missing_ok=True)
         raise HTTPException(422, str(exc)) from exc
@@ -282,11 +285,23 @@ class SettingsUpdate(BaseModel):
     tiling: bool | None = None
     tile_size: int | None = Field(default=None, ge=320, le=1280)
     tile_overlap: float | None = Field(default=None, ge=0.05, le=0.5)
+    # Deliberately a loose union: normalize_imgsz validates and clamps so an
+    # invalid value gets a clear HTTP 400 instead of a pydantic 422.
+    imgsz: int | float | str | None = None
 
 @app.post("/update_settings")
 async def update_settings(request: Request, body: SettingsUpdate) -> dict:
     s = request.app.state.settings
     det = request.app.state.detector
+
+    # Validate imgsz BEFORE mutating anything: a bad value must leave every
+    # setting untouched.
+    new_imgsz = None
+    if body.imgsz is not None:
+        try:
+            new_imgsz = normalize_imgsz(body.imgsz)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     
     # تحديث الموديل أولاً وبشكل مباشر
     if body.conf is not None:
@@ -319,6 +334,8 @@ async def update_settings(request: Request, body: SettingsUpdate) -> dict:
         object.__setattr__(s, 'tile_size', int(body.tile_size))
     if body.tile_overlap is not None:
         object.__setattr__(s, 'tile_overlap', float(body.tile_overlap))
+    if new_imgsz is not None:
+        object.__setattr__(s, 'imgsz', new_imgsz)
 
     log.info(f"Model settings updated: conf={det.conf}, iou={det.iou}, refine={refine}")
     return {"message": "Settings updated successfully", "conf": det.conf, "iou": det.iou}

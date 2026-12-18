@@ -15,8 +15,8 @@ from typing import Iterator
 import cv2
 import numpy as np
 
-from .config import Settings
-from .detector import Detection
+from .config import Settings, normalize_imgsz
+from .detector import Detection, ImgszOOM
 from .preprocessing import Preprocessor, boxes_to_source
 from .refine import make_predict_fn, refine_low_conf
 from .tiling import tiled_predict
@@ -230,6 +230,12 @@ class FrameProcessor:
             t0 = time.perf_counter()
             all_dets = []
 
+            # Read the inference size ONCE per frame so the letterbox, the
+            # plain pass, the ROI refiner and the tiler all agree even when
+            # settings change while a stream is running.
+            imgsz = normalize_imgsz(self.s.imgsz)
+            self.pre.size = imgsz
+
             # Stage 1: one plain full-image inference, or the optional tiled
             # pass.  The threshold is capped at 0.25 so weak drones reach the
             # refiner; the user's slider is applied again afterwards.
@@ -242,7 +248,7 @@ class FrameProcessor:
                 # merged in backend/tiling.py.
                 predict_fn = _guard_predict_fn(
                     make_predict_fn(model, conf=min(float(self.s.conf), 0.25),
-                                    imgsz=int(getattr(self.s, "imgsz", 640)))
+                                    imgsz=imgsz)
                 )
                 names = getattr(model, "names", None)
                 if not isinstance(names, dict):
@@ -255,7 +261,8 @@ class FrameProcessor:
                 all_dets.extend(self._detections_from_tuples(raw, names))
             else:
                 model_in, meta = self.pre(frame)
-                raw = self.detector.predict(model_in, conf=min(float(self.s.conf), 0.25))
+                raw = self.detector.predict(model_in, conf=min(float(self.s.conf), 0.25),
+                                            imgsz=imgsz)
                 if raw:
                     boxes = boxes_to_source(np.array([d.box for d in raw]), meta)
                     all_dets.extend([replace(d, box=tuple(float(v) for v in b)) for d, b in zip(raw, boxes)])
@@ -267,7 +274,7 @@ class FrameProcessor:
                 if model is None:
                     model = getattr(self.detector, "_model", None)
                 if model is not None:
-                    predict_fn = _guard_predict_fn(make_predict_fn(model))
+                    predict_fn = _guard_predict_fn(make_predict_fn(model, imgsz=imgsz))
                     dets = [
                         (d.box[0], d.box[1], d.box[2], d.box[3],
                          d.confidence, getattr(d, "class_id", -1))
@@ -276,6 +283,7 @@ class FrameProcessor:
                     refined = refine_low_conf(
                         frame, dets, predict_fn,
                         thr=float(getattr(self.s, "refine_thr", 0.60)),
+                        target=imgsz,
                     )
                     all_dets = [
                         Detection(
@@ -441,7 +449,14 @@ def stream_frames(
             empty_reads = 0
             idx += 1
 
-            result = processor.process(frame)
+            try:
+                result = processor.process(frame)
+            except ImgszOOM as exc:
+                # An oversized imgsz can exhaust the GPU mid-stream; stop this
+                # stream cleanly (an MJPEG response cannot change its status
+                # code after the first frame) so the server keeps running.
+                log.error("Stream stopped: %s", exc)
+                break
             processor.register(result)
             ok, buf = cv2.imencode(".jpg", result.image, encode)
             if not ok:
