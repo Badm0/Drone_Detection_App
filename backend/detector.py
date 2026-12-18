@@ -10,9 +10,27 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import Settings
+from .config import Settings, normalize_imgsz
 
 log = logging.getLogger("smartvision.detector")
+
+
+class ImgszOOM(RuntimeError):
+    """Inference ran out of memory; the server process itself keeps running."""
+
+
+def _is_out_of_memory(exc: BaseException) -> bool:
+    return "out of memory" in str(exc).lower()
+
+
+def _empty_cuda_cache() -> None:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,17 +108,27 @@ class YoloDetector:
         """The loaded Ultralytics model; the ROI refiner reuses this instance."""
         return self._model
 
-    def predict(self, image_bgr: np.ndarray, *, conf: float | None = None) -> list[Detection]:
+    def predict(self, image_bgr: np.ndarray, *, conf: float | None = None,
+                imgsz: int | None = None) -> list[Detection]:
         if self._model is None:
             raise RuntimeError("Detector is not loaded")
         threshold = float(self.conf if conf is None else conf)
-        
+        size = normalize_imgsz(self._s.imgsz if imgsz is None else imgsz)
+
         with self._lock:
             # التحليل بالدقة الكاملة (بدون Downscale)
-            result = self._model.predict(
-                image_bgr, conf=threshold, iou=self.iou, imgsz=self._s.imgsz, device=self.device,
-                half=self._half, max_det=50, verbose=False,
-            )[0]
+            try:
+                result = self._model.predict(
+                    image_bgr, conf=threshold, iou=self.iou, imgsz=size, device=self.device,
+                    half=self._half, max_det=50, verbose=False,
+                )[0]
+            except Exception as exc:
+                if _is_out_of_memory(exc):
+                    _empty_cuda_cache()
+                    raise ImgszOOM(
+                        f"Out of memory at imgsz={size}, choose a smaller size"
+                    ) from exc
+                raise
             
         boxes = result.boxes
         if boxes is None or len(boxes) == 0:
@@ -149,7 +177,8 @@ class MockDetector:
     def load(self) -> None:
         return None
 
-    def predict(self, image_bgr: np.ndarray, *, conf: float | None = None) -> list[Detection]:
+    def predict(self, image_bgr: np.ndarray, *, conf: float | None = None,
+                imgsz: int | None = None) -> list[Detection]:
         self._n += 1
         if (self._n % 90) >= 45:
             return []
